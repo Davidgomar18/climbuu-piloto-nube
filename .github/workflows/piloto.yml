@@ -1,0 +1,87 @@
+name: Piloto de subsecuencias Climbuu
+
+# Corre en los servidores de GitHub, no en el ordenador de nadie.
+#
+# EL PROBLEMA QUE RESUELVE ESTE DISENO
+# Medido el 8 dic 2026: con `*/15 * * * *` pasaban de 6 a 24 horas entre pasadas.
+# De 96 ejecuciones pedidas al dia, GitHub lanzaba 2-4. No era la cuota (en
+# noviembre se gastaron 877 minutos de los 2.000 gratuitos): los workflows
+# programados de Actions son "cuando se pueda" y GitHub los salta cuando hay
+# carga, sobre todo si se piden muy a menudo.
+#
+# Por eso aqui NO se depende de que el cron sea puntual: cada ejecucion se queda
+# VIVA casi seis horas haciendo una pasada cada 10 minutos. Asi, con que GitHub
+# arranque una sola vez por la manana, la jornada entera queda cubierta a 10
+# minutos. El cron solo tiene que acertar de vez en cuando, no siempre.
+#
+# Esto es gratis porque el repositorio es publico: los minutos de Actions no se
+# cobran en repositorios publicos. En uno privado, un job de seis horas se
+# comeria la cuota en tres dias.
+on:
+  schedule:
+    # Varios intentos de arranque dentro del horario de oficina. Con que entre
+    # uno, ya hay pasadas cada 10 minutos durante casi 6 horas.
+    - cron: "*/15 6-18 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      simulacion:
+        description: "Marcar para solo informar, sin tocar nada"
+        type: boolean
+        default: false
+      una_sola:
+        description: "Una sola pasada y salir (sin quedarse en bucle)"
+        type: boolean
+        default: false
+
+# El que arranca ultimo manda: corta el anterior y reinicia el ciclo de pasadas.
+# Asi nunca hay dos a la vez y la cadena se renueva sola.
+concurrency:
+  group: piloto-subsecuencias
+  cancel-in-progress: true
+
+jobs:
+  piloto:
+    runs-on: ubuntu-latest
+    # 5 h 40 min: por debajo del limite de 6 horas que GitHub da a cada job.
+    timeout-minutes: 340
+    steps:
+      # Solo el fichero que se ejecuta y sin historial: la pasada tarda segundos.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: piloto_nube.mjs
+          sparse-checkout-cone-mode: false
+
+      # Sin actions/setup-node a proposito: ubuntu-latest ya trae Node 20+, y ese
+      # paso se llevaba la mayor parte del tiempo de cada pasada.
+      - name: Pasadas cada 10 minutos
+        env:
+          INSTANTLY_API_KEY: ${{ secrets.INSTANTLY_API_KEY }}
+          APLICAR: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulacion) && '0' || '1' }}
+          UNA_SOLA: ${{ (github.event_name == 'workflow_dispatch' && inputs.una_sola) && '1' || '0' }}
+        run: |
+          set -u
+          # Fuera de la ventana de envio no sirve de nada: las subsecuencias solo
+          # ENVIAN de 09:00 a 18:00 de lunes a viernes (hora de Madrid), asi que
+          # meter a alguien de madrugada no adelanta su correo ni un minuto.
+          # Se corta a las 19:00 de Madrid para no dejar el job colgado de noche.
+          FIN_HORA_MADRID=19
+          n=0
+          while :; do
+            n=$((n+1))
+            echo "--- pasada $n · $(TZ=Europe/Madrid date '+%Y-%m-%d %H:%M:%S') (Madrid) ---"
+            node piloto_nube.mjs || echo "la pasada ha fallado; se reintenta en 10 min"
+
+            if [ "$UNA_SOLA" = "1" ]; then
+              echo "una sola pasada pedida: salgo"
+              break
+            fi
+            h=$(TZ=Europe/Madrid date '+%-H')
+            d=$(TZ=Europe/Madrid date '+%u')
+            if [ "$h" -ge "$FIN_HORA_MADRID" ] || [ "$d" -ge 6 ]; then
+              echo "fuera de horario de oficina en Madrid: cierro el ciclo"
+              break
+            fi
+            sleep 600
+          done
+          echo "ciclo terminado tras $n pasada(s)"
