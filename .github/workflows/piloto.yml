@@ -40,6 +40,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # DOS TURNOS ENCADENADOS, y no uno solo, porque GitHub limita cada job a 6
+  # horas. Con dos, un unico arranque cubre ~11 h 20 min, o sea la jornada
+  # entera: el primero de 08:00 a 13:40 y el segundo de 13:40 a 19:00, donde
+  # corta por horario. Asi basta con que el cron acierte UNA vez por la manana
+  # (o con encender el ordenador un momento, que el vigilante lo arranca) para
+  # que el dia quede cubierto con el equipo apagado.
+  #
+  # Y no hace falta cubrir la noche ni el fin de semana: las subsecuencias solo
+  # ENVIAN de 09:00 a 18:00 de lunes a viernes, asi que mover a un lead a las 3
+  # de la manana no adelantaria su correo ni un minuto.
   piloto:
     runs-on: ubuntu-latest
     # 5 h 40 min: por debajo del limite de 6 horas que GitHub da a cada job.
@@ -85,3 +95,49 @@ jobs:
             sleep 600
           done
           echo "ciclo terminado tras $n pasada(s)"
+
+  # Segundo turno: arranca cuando el primero agota sus 5 h 40 min y sigue hasta
+  # las 19:00 de Madrid. `if: always()` para que entre aunque el primero acabe
+  # cortado por timeout, que es justo lo que pasa cuando ha trabajado bien.
+  # Si el primero corto por horario o por `una_sola`, este tambien saldra
+  # enseguida por la misma condicion, asi que no estorba.
+  relevo:
+    needs: piloto
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: piloto_nube.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Pasadas cada 10 minutos (segundo turno)
+        env:
+          INSTANTLY_API_KEY: ${{ secrets.INSTANTLY_API_KEY }}
+          APLICAR: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulacion) && '0' || '1' }}
+          UNA_SOLA: ${{ (github.event_name == 'workflow_dispatch' && inputs.una_sola) && '1' || '0' }}
+        run: |
+          set -u
+          FIN_HORA_MADRID=19
+          h=$(TZ=Europe/Madrid date '+%-H')
+          d=$(TZ=Europe/Madrid date '+%u')
+          if [ "$h" -ge "$FIN_HORA_MADRID" ] || [ "$d" -ge 6 ] || [ "$UNA_SOLA" = "1" ]; then
+            echo "fuera de horario (o una sola pasada pedida): el relevo no hace falta"
+            exit 0
+          fi
+          n=0
+          while :; do
+            n=$((n+1))
+            echo "--- relevo, pasada $n · $(TZ=Europe/Madrid date '+%Y-%m-%d %H:%M:%S') (Madrid) ---"
+            node piloto_nube.mjs || echo "la pasada ha fallado; se reintenta en 10 min"
+            h=$(TZ=Europe/Madrid date '+%-H')
+            d=$(TZ=Europe/Madrid date '+%u')
+            if [ "$h" -ge "$FIN_HORA_MADRID" ] || [ "$d" -ge 6 ]; then
+              echo "fuera de horario de oficina en Madrid: cierro el relevo"
+              break
+            fi
+            sleep 600
+          done
+          echo "relevo terminado tras $n pasada(s)"
