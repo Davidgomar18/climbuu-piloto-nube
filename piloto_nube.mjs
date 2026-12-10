@@ -70,6 +70,28 @@ const MARCAS_SUB = [
 ];
 const MARCA_BAJA = /sacado de nuestra lista de env[ií]os/i;
 
+// A MANO, FUERA DE TODA AUTOMATIZACION.
+// Cuando el usuario ya esta hablando con alguien por fuera, los correos
+// automaticos estorban y delatan la secuencia. El clasificador de abajo pilla a
+// quien PIDE cita, pero no estos casos, asi que van escritos.
+// Se compara por dominio y tambien por correo suelto.
+//   aticco.com (10 dic 2026): el lead es el CMO, contesto «te pongo en copia con
+//   Paula, que evaluara tu propuesta», y Paula pidio el video y referencias desde
+//   otra direccion que NO es lead. Si el piloto actuara, el video le llegaria al
+//   CMO y no a ella. El usuario le responde por fuera.
+//   mariamartinez@liogroup.com (10 dic): el usuario habla con ella por fuera.
+//     Ya habia recibido el correo 1, asi que si contesta NO debe entrar en la
+//     subsecuencia.
+//   sergio.gonzalez@cett.cat (10 dic): igual. Ojo, va por correo exacto y NO por
+//     dominio: su compañera marta.alfaro@cett.cat SI sigue en la campana y tiene
+//     que recibir sus correos con normalidad.
+const A_MANO = [
+  /@aticco\.com$/i,
+  /^mariamartinez@liogroup\.com$/i,
+  /^sergio\.gonzalez@cett\.cat$/i,
+];
+const llevaAMano = (correo) => A_MANO.some((re) => re.test(String(correo || "").trim()));
+
 // Quien pide cita directamente (y no pide el video) se queda fuera de todo.
 // PIDE_VIDEO manda sobre PIDE_CITA: si alguien dice "mandame el video y luego
 // agendamos", quiere el video, asi que entra en la subsecuencia.
@@ -269,10 +291,17 @@ const meter = [];
 const sacar = [];
 const externos = [];
 const ausentes = [];
+const aMano = [];
 for (const l of leads) {
   const quien = (l.email || "").toLowerCase();
   const suyos = recibidos.get(quien) || [];
   const estado = l.lt_interest_status;
+
+  // los de la lista A_MANO no entran en nada, pase lo que pase
+  if (llevaAMano(quien)) {
+    if (estado !== undefined && estado !== null) aMano.push(l);
+    continue;
+  }
 
   if (estado === INTERESADO) {
     // pidio cita sin pedir el video: lo llevamos nosotros por fuera
@@ -316,7 +345,13 @@ for (const l of leads) {
 log(`leads ${leads.length} · correos de subsecuencia ya enviados ${recibidos.size} · ` +
     `por meter ${meter.length} · por sacar ${sacar.length} · contacto externo ${externos.length}` +
     `${ausentes.length ? ` · parados por ausencia ${ausentes.length}` : ""}` +
+    `${aMano.length ? ` · a mano ${aMano.length}` : ""}` +
     `${aplicar ? "" : "   (SIMULACION)"}`);
+
+for (const a of aMano) {
+  log(`  A MANO ${a.email} — en la lista de los que se llevan por fuera.`
+      + ` No le mando nada: lo atiende el usuario.`);
+}
 
 // Esto no se arregla solo: hay que reenviarles el primer correo A MANO sobre su
 // hilo (como se hizo una vez a mano), nunca el paso 2, porque no leyeron el 1.
